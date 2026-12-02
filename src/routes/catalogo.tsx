@@ -29,10 +29,40 @@ type Sort = "destacado" | "precio_asc" | "precio_desc" | "nombre";
 
 // Permite entrar directo a un rubro (ej: /catalogo?cat=Tecnología) o a ofertas/combos (?ver=ofertas).
 // Valores inválidos se ignoran en vez de romper la página.
+// Filtro, búsqueda y orden también viven en la URL: al volver de un producto con "atrás" se recuperan.
+const SORTS = ["destacado", "precio_asc", "precio_desc", "nombre"] as const;
 const catalogoSearchSchema = z.object({
   cat: z.string().trim().max(60).optional().catch(undefined),
-  ver: z.enum(["ofertas", "combos"]).optional().catch(undefined),
+  ver: z.enum(["ofertas", "combos", "top"]).optional().catch(undefined),
+  q: z.string().max(80).optional().catch(undefined),
+  orden: z.enum(SORTS).optional().catch(undefined),
 });
+
+/** Ya se mostró el catálogo en esta pestaña (las vueltas siguientes son navegación del lado del cliente). */
+let catalogoMontadoAntes = false;
+
+/** Texto para buscar: sin mayúsculas ni tildes, espacios simples ("Árabe" = "arabe"). */
+function normText(v: string) {
+  return v
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Palabras de la búsqueda; el plural simple también encuentra el singular ("perfumes" → "perfume"). */
+function searchTokens(q: string) {
+  return normText(q)
+    .split(" ")
+    .filter(Boolean)
+    .map((t) => (t.length > 3 && t.endsWith("s") ? t.slice(0, -1) : t));
+}
+
+/** Cada palabra buscada tiene que aparecer en el texto, en cualquier orden. */
+function matchesTokens(haystack: string, tokens: string[]) {
+  return tokens.every((t) => haystack.includes(t));
+}
 
 /** Compara nombres de categoría sin distinguir mayúsculas ni acentos. */
 function normCatName(v: string) {
@@ -140,7 +170,8 @@ function Catalogo() {
   const { data } = useSuspenseQuery(storeQueryOptions);
   const { products, banners, config } = data;
 
-  const { cat: catParam, ver } = Route.useSearch();
+  const { cat: catParam, ver, q: qParam, orden } = Route.useSearch();
+  const navigate = Route.useNavigate();
   // Categoría pedida por URL, resuelta contra las categorías reales (sin importar mayúsculas/acentos)
   const catFromUrl = useMemo(() => {
     if (!catParam) return "todas";
@@ -148,10 +179,10 @@ function Catalogo() {
     return categoriesOf(products).find((c) => normCatName(c) === wanted) ?? "todas";
   }, [catParam, products]);
 
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(qParam ?? "");
   const [cat, setCat] = useState(catFromUrl);
-  const [sort, setSort] = useState<Sort>("destacado");
-  const [onlyTop, setOnlyTop] = useState(false);
+  const [sort, setSort] = useState<Sort>(orden ?? "destacado");
+  const [onlyTop, setOnlyTop] = useState(ver === "top");
   const [onlyOffers, setOnlyOffers] = useState(ver === "ofertas");
   const [onlyCombos, setOnlyCombos] = useState(ver === "combos");
 
@@ -160,7 +191,25 @@ function Catalogo() {
     setCat(catFromUrl);
     setOnlyOffers(ver === "ofertas");
     setOnlyCombos(ver === "combos");
+    setOnlyTop(ver === "top");
   }, [catFromUrl, ver]);
+
+  // Llevar filtro, orden y búsqueda a la URL (sin sumar pasos al historial), así "atrás" desde un
+  // producto vuelve al mismo listado. La búsqueda se escribe con una pequeña demora mientras se tipea.
+  useEffect(() => {
+    const q = search.trim().slice(0, 80);
+    const t = setTimeout(() => {
+      const next = {
+        cat: cat !== "todas" ? cat : undefined,
+        ver: onlyCombos ? ("combos" as const) : onlyOffers ? ("ofertas" as const) : onlyTop ? ("top" as const) : undefined,
+        q: q || undefined,
+        orden: sort !== "destacado" ? sort : undefined,
+      };
+      if (next.cat === catParam && next.ver === ver && next.q === qParam && next.orden === orden) return;
+      void navigate({ search: next, replace: true, resetScroll: false });
+    }, q === (qParam ?? "") ? 0 : 400);
+    return () => clearTimeout(t);
+  }, [search, cat, sort, onlyTop, onlyOffers, onlyCombos, catParam, ver, qParam, orden, navigate]);
 
   // Un solo filtro a la vez: combinarlos (ej. Ofertas + Más vendidos + Bazar) solía dejar 0 productos
   const pickFilter = (f: "todas" | "combos" | "ofertas" | "top" | { cat: string }) => {
@@ -182,14 +231,40 @@ function Catalogo() {
   const showCombos = onlyCombos && banners.length > 0;
 
   const PAGE_SIZE = 20;
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  // Cuántos productos había cargados con este mismo filtro: al volver de un producto se recupera,
+  // así el navegador puede devolver el scroll al lugar donde estaba.
+  const VISIBLE_KEY = "catalogo:visibles";
+  const filterSig = JSON.stringify([search.trim(), cat, sort, onlyTop, onlyOffers, onlyCombos]);
+  const [visibleCount, setVisibleCount] = useState(() => {
+    // En la primera carga (la que viene del servidor) se arranca igual que el HTML, para no romper la hidratación
+    if (!catalogoMontadoAntes) return PAGE_SIZE;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(VISIBLE_KEY) ?? "null") as { sig?: unknown; n?: unknown } | null;
+      if (saved && saved.sig === filterSig && typeof saved.n === "number" && saved.n > PAGE_SIZE) return Math.min(saved.n, 1000);
+    } catch {
+      /* sin sessionStorage (modo privado, SSR): se arranca de cero */
+    }
+    return PAGE_SIZE;
+  });
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Resetear cantidad visible al cambiar cualquier filtro
+  // Resetear cantidad visible al cambiar cualquier filtro (no al montar: ahí manda lo recuperado)
+  const lastSigRef = useRef(filterSig);
   useEffect(() => {
+    if (lastSigRef.current === filterSig) return;
+    lastSigRef.current = filterSig;
     setVisibleCount(PAGE_SIZE);
-  }, [search, cat, sort, onlyTop, onlyOffers, onlyCombos]);
+  }, [filterSig]);
+
+  useEffect(() => {
+    catalogoMontadoAntes = true;
+    try {
+      sessionStorage.setItem(VISIBLE_KEY, JSON.stringify({ sig: filterSig, n: visibleCount }));
+    } catch {
+      /* ignorar */
+    }
+  }, [filterSig, visibleCount]);
 
   // Medición: qué filtros y búsquedas usan los visitantes (se omite el estado inicial)
   const filtersTrackedRef = useRef(false);
@@ -215,11 +290,11 @@ function Catalogo() {
   }, [search]);
 
   const comboList = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const tokens = searchTokens(search);
     // Se conserva el índice original: /combo/$index apunta a la posición en `banners`
     return banners
       .map((b, index) => ({ b, index }))
-      .filter(({ b }) => !q || (b.titulo ?? "").toLowerCase().includes(q) || (b.subtitulo ?? "").toLowerCase().includes(q));
+      .filter(({ b }) => !tokens.length || matchesTokens(normText(`${b.titulo ?? ""} ${b.subtitulo ?? ""}`), tokens));
   }, [banners, search]);
 
   const cats = useMemo(() => orderedCategories(products), [products]);
@@ -232,16 +307,18 @@ function Catalogo() {
     return { rank, topCount };
   }, [products]);
 
+  // Texto de cada producto ya normalizado (nombre + categoría + descripción), para no recalcularlo en cada tecla
+  const searchText = useMemo(() => {
+    const m = new Map<Product, string>();
+    for (const p of products) m.set(p, normText(`${p.nombre ?? ""} ${p.categoria ?? ""} ${p.descripcion ?? ""}`));
+    return m;
+  }, [products]);
+
   const list = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const tokens = searchTokens(search);
     const filtered = products.filter((p) => {
       if (cat !== "todas" && (p.categoria ?? "").trim() !== cat) return false;
-      if (q) {
-        const nom = (p.nombre ?? "").toLowerCase();
-        const cate = (p.categoria ?? "").toLowerCase();
-        const desc = (p.descripcion ?? "").toLowerCase();
-        if (!nom.includes(q) && !cate.includes(q) && !desc.includes(q)) return false;
-      }
+      if (tokens.length && !matchesTokens(searchText.get(p) ?? "", tokens)) return false;
       if (onlyTop && (bestSellers.rank.get(p) ?? Infinity) >= bestSellers.topCount) return false;
       if (onlyOffers && !isYes(p.oferta)) return false;
       return true;
@@ -264,7 +341,7 @@ function Catalogo() {
       // "destacado" (Más vendidos): el mismo orden que la home
       return (bestSellers.rank.get(a) ?? Infinity) - (bestSellers.rank.get(b) ?? Infinity);
     });
-  }, [products, search, cat, sort, onlyTop, onlyOffers, config, bestSellers]);
+  }, [products, searchText, search, cat, sort, onlyTop, onlyOffers, config, bestSellers]);
 
   const visibleProducts = useMemo(() => {
     return list.slice(0, visibleCount);
