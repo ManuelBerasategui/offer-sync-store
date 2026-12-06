@@ -30,6 +30,7 @@ export type NotifyOrderInput = {
 
 const ADMIN_EMAILS = [
   "teimportamosar@gmail.com",
+  "felipegeniuspro@gmail.com",
 ];
 
 /**
