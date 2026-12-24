@@ -46,6 +46,12 @@ function isH3SwallowedErrorBody(body: string): boolean {
 
 import { handleImageProxy } from "./lib/image-proxy";
 import { handleMpWebhook } from "./lib/mp-webhook";
+import {
+  CONFIG_PUBLICA,
+  EN_MANTENIMIENTO,
+  respuestaConfigPublica,
+  respuestaMantenimiento,
+} from "./lib/mantenimiento";
 import { withSecurityHeaders } from "./lib/security-headers";
 
 export default {
@@ -75,6 +81,13 @@ async function handleRequest(request: Request, env: unknown, ctx: unknown): Prom
     }
     if (url.pathname === "/api/mp-webhook") {
       return await handleMpWebhook(request);
+    }
+
+    if (EN_MANTENIMIENTO) {
+      // Solo la variable VITE_: ya es pública, viaja en el código del navegador
+      return url.pathname === CONFIG_PUBLICA
+        ? respuestaConfigPublica(import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"])
+        : respuestaMantenimiento();
     }
 
     const handler = await getServerEntry();
