@@ -7,12 +7,20 @@ const pedir = (ruta: string, init?: RequestInit) =>
   server.fetch(new Request(`https://tienda.test${ruta}`, init), {}, {});
 
 describe.runIf(EN_MANTENIMIENTO)("modo mantenimiento", () => {
-  it.each(["/", "/catalogo", "/producto/1", "/carrito", "/auth", "/admin", "/calculadora"])(
-    "%s muestra el cartel",
+  it("la portada es la página de Motopart", async () => {
+    const r = await pedir("/");
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(html).toContain("Motopart Group");
+    expect(html).not.toContain("Prototipo");
+  });
+
+  it.each(["/catalogo", "/producto/1", "/carrito", "/auth", "/admin", "/calculadora"])(
+    "%s lleva a la portada",
     async (ruta) => {
       const r = await pedir(ruta);
-      expect(r.status).toBe(503);
-      expect(await r.text()).toContain("Estamos en mantenimiento");
+      expect(r.status).toBe(302);
+      expect(r.headers.get("location")).toBe("/");
     },
   );
 
@@ -27,7 +35,7 @@ describe.runIf(EN_MANTENIMIENTO)("modo mantenimiento", () => {
   });
 
   it("el bot encuentra la configuración pública igual que antes", async () => {
-    const html = await (await pedir("/catalogo")).text();
+    const html = await (await pedir("/")).text();
     const links = [...html.matchAll(/(?:src|href)="([^"]+\.js)"/g)].map((m) => m[1]);
     expect(links).toEqual([CONFIG_PUBLICA]);
     const r = await pedir(CONFIG_PUBLICA);

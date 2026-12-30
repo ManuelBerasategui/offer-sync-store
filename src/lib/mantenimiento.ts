@@ -1,8 +1,13 @@
+import paginaMotopart from "../motopart/index.html?raw";
+
 /**
  * Modo mantenimiento de la tienda.
  *
- * Con EN_MANTENIMIENTO en true nadie puede entrar ni comprar: todas las páginas (también /admin) y
- * las funciones del servidor responden el cartel. No se borra nada: para volver a abrir la tienda
+ * Desde el 29/12/2026, mientras la tienda está cerrada, el dominio muestra la página de Motopart
+ * Group (src/motopart/index.html, imágenes en public/motopart). Las direcciones viejas llevan ahí.
+ *
+ * Con EN_MANTENIMIENTO en true nadie puede entrar a la tienda ni comprar: las páginas viejas (también
+ * /admin) van a Motopart y las funciones del servidor responden el cartel. No se borra nada: para volver a abrir la tienda
  * se pone en false y se publica.
  *
  * Siguen andando a propósito (ver src/server.ts):
@@ -59,4 +64,22 @@ export function respuestaMantenimiento(): Response {
       },
     },
   );
+}
+
+/** Página de Motopart en la portada; lo demás redirige ahí (302: la tienda puede volver a abrir). */
+export function respuestaMotopart(request: Request, ruta: string): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") return respuestaMantenimiento();
+  if (ruta.startsWith("/_serverFn") || ruta.startsWith("/api/")) return respuestaMantenimiento();
+  if (ruta !== "/") {
+    return new Response(null, {
+      status: 302,
+      headers: { location: "/", "cache-control": "no-store" },
+    });
+  }
+  return new Response(request.method === "HEAD" ? null : paginaMotopart, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "public, max-age=0, must-revalidate",
+    },
+  });
 }

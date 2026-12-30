@@ -50,7 +50,7 @@ import {
   CONFIG_PUBLICA,
   EN_MANTENIMIENTO,
   respuestaConfigPublica,
-  respuestaMantenimiento,
+  respuestaMotopart,
 } from "./lib/mantenimiento";
 import { withSecurityHeaders } from "./lib/security-headers";
 
@@ -87,7 +87,7 @@ async function handleRequest(request: Request, env: unknown, ctx: unknown): Prom
       // Solo la variable VITE_: ya es pública, viaja en el código del navegador
       return url.pathname === CONFIG_PUBLICA
         ? respuestaConfigPublica(import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"])
-        : respuestaMantenimiento();
+        : respuestaMotopart(request, url.pathname);
     }
 
     const handler = await getServerEntry();

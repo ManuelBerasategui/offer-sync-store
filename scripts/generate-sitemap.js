@@ -29,12 +29,17 @@ async function generateSitemap() {
   console.log("Generando sitemap.xml...");
   const today = new Date().toISOString().split("T")[0];
 
-  const urls = [
-    { loc: `${BASE_URL}/`, priority: "1.0", changefreq: "daily" },
-    { loc: `${BASE_URL}/catalogo`, priority: "0.9", changefreq: "daily" },
-  ];
+  // Con la tienda cerrada solo existe la portada (ver src/lib/mantenimiento.ts)
+  const tiendaCerrada = /EN_MANTENIMIENTO = true/.test(
+    fs.readFileSync(path.resolve(process.cwd(), "src/lib/mantenimiento.ts"), "utf8"),
+  );
 
-  if (SUPABASE_URL && SUPABASE_KEY) {
+  const urls = [{ loc: `${BASE_URL}/`, priority: "1.0", changefreq: "daily" }];
+  if (!tiendaCerrada) {
+    urls.push({ loc: `${BASE_URL}/catalogo`, priority: "0.9", changefreq: "daily" });
+  }
+
+  if (!tiendaCerrada && SUPABASE_URL && SUPABASE_KEY) {
     try {
       const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
       
